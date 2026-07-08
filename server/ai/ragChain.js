@@ -28,7 +28,7 @@ function getLlm() {
       apiKey,
       model: process.env.GEMINI_CHAT_MODEL || 'gemini-flash-latest',
       temperature: 0.4,
-      maxOutputTokens: 1024,
+      maxOutputTokens: 2000,
     });
   }
 

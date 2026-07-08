@@ -9,7 +9,7 @@
 import axios from 'axios';
 import { useAuthStore } from '../store/authStore';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001/api';
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
 
 // ─── Token helpers ────────────────────────────────────────────────────────────
 const getToken = () => useAuthStore.getState().accessToken;

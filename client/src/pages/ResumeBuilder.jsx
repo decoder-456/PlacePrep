@@ -417,7 +417,7 @@ export default function ResumeBuilder() {
   const handleDownloadDocx = async () => {
     try {
       const { accessToken } = useAuthStore.getState();
-      const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001/api';
+      const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
       const res = await fetch(`${API_BASE}/resume/agent/export-docx`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
