@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { createServer } from 'http';
 import { Server as SocketIO } from 'socket.io';
 import cors from 'cors';
@@ -95,13 +97,33 @@ app.use('/api/rag', ragRoutes);
 app.use('/api/resume/agent', resumeAgentRoutes);
 app.use('/api/problems', problemsRoutes);
 
-// 404 handler
-app.all('*', (req, res) => {
+// Catch-all API 404 handler
+app.all('/api/*', (req, res) => {
   res.status(404).json({
     success: false,
-    message: `Route ${req.method} ${req.originalUrl} not found`,
+    message: `API Route ${req.method} ${req.originalUrl} not found`,
   });
 });
+
+// Serve frontend in production
+if (process.env.NODE_ENV === 'production') {
+  const __filename = fileURLToPath(import.meta.url);
+  const __dirname = path.dirname(__filename);
+  
+  app.use(express.static(path.join(__dirname, '../client/dist')));
+  
+  app.get('*', (req, res) => {
+    res.sendFile(path.resolve(__dirname, '../client/dist', 'index.html'));
+  });
+} else {
+  // Development catch-all 404
+  app.all('*', (req, res) => {
+    res.status(404).json({
+      success: false,
+      message: `Route ${req.method} ${req.originalUrl} not found`,
+    });
+  });
+}
 
 // Global error handler
 app.use(errorHandler);

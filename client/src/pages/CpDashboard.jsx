@@ -15,7 +15,7 @@ const TABS = ['Overview', 'LeetCode', 'Codeforces', 'CodeChef', 'AtCoder', 'GitH
 const GRADIENTS = {
   indigo: 'from-indigo-500 to-violet-500',
   emerald: 'from-emerald-400 to-teal-500',
-  indigo: 'from-indigo-400 to-rose-400',
+  orange: 'from-orange-400 to-rose-400',
   blue: 'from-blue-400 to-cyan-500',
   purple: 'from-fuchsia-500 to-purple-600',
 };
@@ -165,7 +165,6 @@ function PremiumContestHistory({ history = [], platform = 'Contests' }) {
 
 const HEATMAP_COLORS = {
   emerald: ['bg-slate-100', 'bg-emerald-200', 'bg-emerald-400', 'bg-emerald-600', 'bg-emerald-800'],
-  indigo: ['bg-slate-100', 'bg-indigo-200', 'bg-indigo-400', 'bg-indigo-600', 'bg-indigo-800'],
   indigo: ['bg-slate-100', 'bg-indigo-200', 'bg-indigo-400', 'bg-indigo-600', 'bg-indigo-800'],
   blue: ['bg-slate-100', 'bg-blue-200', 'bg-blue-400', 'bg-blue-600', 'bg-blue-800'],
 };
