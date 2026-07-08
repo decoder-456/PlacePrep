@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{title}}</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Times New Roman', serif; font-size: 11pt; color: #000; background: #fff; }
+  .container { max-width: 800px; margin: 0 auto; padding: 20px; }
+  .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 12px; margin-bottom: 16px; }
+  .header h1 { font-size: 22pt; text-transform: uppercase; letter-spacing: 2px; }
+  .header .contact { font-size: 10pt; margin-top: 4px; color: #333; }
+  .resume-section { margin-bottom: 14px; }
+  .section-title {
+    font-size: 13pt;
+    font-weight: bold;
+    text-transform: uppercase;
+    border-bottom: 1px solid #000;
+    padding-bottom: 2px;
+    margin-bottom: 8px;
+    letter-spacing: 1px;
+  }
+  .resume-item { margin-bottom: 8px; }
+  .field { display: inline; margin-right: 12px; font-size: 11pt; }
+  .field strong { font-weight: bold; }
+  .resume-item .field + .field::before { content: '|'; margin-right: 12px; color: #666; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>{{title}}</h1>
+    <div class="contact">ATS Score: {{atsScore}} | Target: {{targetCompany}}</div>
+  </div>
+  {{sections}}
+</div>
+</body>
+</html>

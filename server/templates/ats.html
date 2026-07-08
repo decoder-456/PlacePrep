@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>{{title}}</title>
+<style>
+  /* ATS-Optimized Template — Single column, no images, no tables, clean text */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'Calibri', 'Arial', sans-serif;
+    font-size: 11pt;
+    color: #000;
+    background: #fff;
+    line-height: 1.5;
+  }
+  .container { max-width: 760px; margin: 0 auto; padding: 24px; }
+  .header { margin-bottom: 16px; }
+  .header h1 { font-size: 18pt; font-weight: bold; }
+  .header .meta { font-size: 10pt; color: #444; margin-top: 2px; }
+  .divider { border: none; border-top: 1.5px solid #000; margin: 10px 0; }
+  .resume-section { margin-bottom: 14px; }
+  .section-title {
+    font-size: 12pt;
+    font-weight: bold;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 6px;
+  }
+  .resume-item { margin-bottom: 7px; padding-left: 0; }
+  .field { display: block; font-size: 10.5pt; line-height: 1.5; }
+  .field strong { font-weight: bold; }
+  /* ATS parsers prefer plain text, no special characters */
+  .resume-item .field + .field { margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>{{title}}</h1>
+    <div class="meta">Target: {{targetCompany}} | ATS Score: {{atsScore}}/100</div>
+  </div>
+  <hr class="divider">
+  {{sections}}
+</div>
+</body>
+</html>
