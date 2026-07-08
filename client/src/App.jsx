@@ -74,7 +74,7 @@ class ErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error, errorInfo) {
-    fetch('http://localhost:5000/api/profile/log-error', {
+    fetch('/api/profile/log-error', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: error.message, stack: error.stack, info: errorInfo.componentStack })
