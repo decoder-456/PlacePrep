@@ -1,5 +1,6 @@
 import fetch from "node-fetch";
 import PlatformCache from "../models/PlatformCache.js";
+import { generateCodeforcesInsights } from "../ai/codeforcesAgent.js";
 
 const memCache = new Map();
 const MEM_TTL = 30 * 60 * 1000;   // 30 min
@@ -41,7 +42,7 @@ async function getCached(key, fetchFn) {
 }
 
 export async function getCFData(handle) {
-  return getCached(`cf:${handle}`, async () => {
+  return getCached(`cf_v2:${handle}`, async () => {
     const [userArr] = [await cfFetch(
       `https://codeforces.com/api/user.info?handles=${encodeURIComponent(handle)}`
     )];
@@ -57,48 +58,120 @@ export async function getCFData(handle) {
       `https://codeforces.com/api/user.rating?handle=${encodeURIComponent(handle)}`
     );
 
-    return buildCFPayload(user, subs, ratings);
+    const payload = buildCFPayload(user, subs, ratings);
+    
+    // Generate AI Insights
+    try {
+      const globalTags = await fetchGlobalCodeforcesProblems();
+      const insights = await generateCodeforcesInsights(payload, globalTags);
+      if (insights) {
+        payload.aiInsights = insights;
+      }
+    } catch (e) {
+      console.warn('Failed to fetch codeforces AI insights:', e);
+    }
+    
+    return payload;
   });
 }
 
 // Export fetchCodeforcesStats to avoid breaking cpAggregator (it will be adapted)
 export const fetchCodeforcesStats = getCFData;
 
+export async function fetchGlobalCodeforcesProblems() {
+  return getCached(`cf:global_problems_tags`, async () => {
+    const data = await cfFetch(`https://codeforces.com/api/problemset.problems`);
+    const tagMap = {};
+    if (data && data.problems) {
+      for (const p of data.problems) {
+        for (const tag of p.tags || []) {
+          tagMap[tag] = (tagMap[tag] || 0) + 1;
+        }
+      }
+    }
+    return tagMap;
+  });
+}
+
 function buildCFPayload(user, subs, ratings) {
-  const solved  = new Map();   // key → problem obj (deduplication)
-  const tagMap  = {};          // tag → count
-  const diffMap = {};          // rating bucket → count
-  const heatmap = {};          // YYYY-MM-DD → submission count (ALL verdicts)
+  const solved = new Map();
+  const tagMap = {};
+  const diffMap = {};
+  const heatmap = {};
+  const verdicts = {};
+  const languages = {};
+  
+  let firstAccepted = null;
+  let latestAccepted = null;
+  let sumRating = 0;
+  let ratedSolvedCount = 0;
+  let hardestSolved = 0;
+  let easiestSolved = Infinity;
+  let totalSubmissions = subs.length;
+  let acceptedSubmissions = 0;
+
+  // Track sub calendar with all submissions
+  const submissionCalendar = {};
+
+  // Track rating buckets
+  const RATING_BUCKETS = [800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000, 2100, 2200, 2300, 2400, 2500, 2600, 2700, 2800, 2900, 3000, 3100, 3200, 3300, 3400, 3500];
 
   for (const sub of subs) {
-    const date = new Date(sub.creationTimeSeconds * 1000)
-      .toISOString().split("T")[0];
+    const timestamp = sub.creationTimeSeconds * 1000;
+    const date = new Date(timestamp).toISOString().split("T")[0];
+    
     heatmap[date] = (heatmap[date] || 0) + 1;
+    submissionCalendar[date] = (submissionCalendar[date] || 0) + 1;
 
-    if (sub.verdict !== "OK") continue;
+    // Verdict tracking
+    const v = sub.verdict || "UNKNOWN";
+    verdicts[v] = (verdicts[v] || 0) + 1;
+    
+    // Language tracking
+    const lang = sub.programmingLanguage || "Unknown";
+    languages[lang] = (languages[lang] || 0) + 1;
+
+    if (v !== "OK") continue;
+    acceptedSubmissions++;
+    
+    if (!firstAccepted || timestamp < firstAccepted) firstAccepted = timestamp;
+    if (!latestAccepted || timestamp > latestAccepted) latestAccepted = timestamp;
 
     const key = `${sub.problem.contestId ?? "gym"}-${sub.problem.index}`;
     if (solved.has(key)) continue;
     solved.set(key, sub.problem);
 
-    for (const tag of sub.problem.tags ?? [])
+    for (const tag of sub.problem.tags ?? []) {
       tagMap[tag] = (tagMap[tag] || 0) + 1;
+    }
 
     const r = sub.problem.rating;
     if (r) {
-      const bucket = r >= 2000 ? "2000+" : String(Math.floor(r / 200) * 200);
-      diffMap[bucket] = (diffMap[bucket] || 0) + 1;
+      // Precise bucket tracking
+      diffMap[r] = (diffMap[r] || 0) + 1;
+      sumRating += r;
+      ratedSolvedCount++;
+      if (r > hardestSolved) hardestSolved = r;
+      if (r < easiestSolved) easiestSolved = r;
     }
   }
 
-  // Streak — unique ACTIVE dates sorted newest → oldest
-  const dates = [...new Set(
-    subs.map(s =>
-      new Date(s.creationTimeSeconds * 1000).toISOString().split("T")[0]
-    )
-  )].sort((a, b) => (a > b ? -1 : 1));
+  // Formatting buckets for easy bar charts
+  const detailedDiffMap = {};
+  for (const b of RATING_BUCKETS) {
+    detailedDiffMap[b] = diffMap[b] || 0;
+  }
+  // Group >3500
+  let over3500 = 0;
+  for (const [r, count] of Object.entries(diffMap)) {
+    if (Number(r) > 3500) over3500 += count;
+  }
+  if (over3500 > 0) detailedDiffMap['3500+'] = over3500;
 
-  const today     = new Date().toISOString().split("T")[0];
+  // Streak — unique ACTIVE dates sorted newest → oldest
+  const dates = Object.keys(heatmap).sort((a, b) => (a > b ? -1 : 1));
+
+  const today = new Date().toISOString().split("T")[0];
   const yesterday = new Date(Date.now() - 86400000).toISOString().split("T")[0];
 
   let curStreak = 0, lonStreak = 0, tmp = 0;
@@ -125,6 +198,26 @@ function buildCFPayload(user, subs, ratings) {
     if (gap === 1) { tmp++; lonStreak = Math.max(lonStreak, tmp); }
     else tmp = 1;
   }
+  
+  // Contest Stats
+  let bestRank = Infinity, worstRank = 0, sumRank = 0, maxGain = 0, maxLoss = 0;
+  const ratingHistory = ratings.map(r => {
+    const delta = r.newRating - r.oldRating;
+    if (r.rank < bestRank) bestRank = r.rank;
+    if (r.rank > worstRank) worstRank = r.rank;
+    sumRank += r.rank;
+    if (delta > maxGain) maxGain = delta;
+    if (delta < maxLoss) maxLoss = delta;
+    
+    return {
+      contest: r.contestName,
+      date: new Date(r.ratingUpdateTimeSeconds * 1000).toISOString().split("T")[0],
+      oldRating: r.oldRating,
+      rating: r.newRating,
+      delta: delta,
+      rank: r.rank,
+    };
+  });
 
   return {
     handle:      user.handle,
@@ -135,20 +228,34 @@ function buildCFPayload(user, subs, ratings) {
     avatar:      user.titlePhoto  ?? user.avatar,
     country:     user.country     ?? "",
     totalSolved: solved.size,
+    problemsSolved: solved.size,
     contestsCount: ratings.length,
+    contestsGiven: ratings.length,
     currentStreak: curStreak,
     longestStreak: lonStreak,
-    heatmap,          // { "2025-01-14": 3 }
+    heatmap,
+    submissionCalendar,
+    totalSubmissions,
+    successRate: totalSubmissions > 0 ? (acceptedSubmissions / totalSubmissions) * 100 : 0,
+    firstAccepted: firstAccepted ? new Date(firstAccepted) : null,
+    latestAccepted: latestAccepted ? new Date(latestAccepted) : null,
+    avgSolvedRating: ratedSolvedCount > 0 ? sumRating / ratedSolvedCount : 0,
+    hardestSolved: hardestSolved,
+    easiestSolved: easiestSolved === Infinity ? 0 : easiestSolved,
+    verdicts,
+    languages,
     tagBreakdown:     Object.entries(tagMap).sort((a, b) => b[1] - a[1]).slice(0, 20),
-    diffHistogram:    diffMap,
-    ratingHistory:    ratings.map(r => ({
-      contest:     r.contestName,
-      date:        new Date(r.ratingUpdateTimeSeconds * 1000).toISOString().split("T")[0],
-      oldRating:   r.oldRating,
-      rating:      r.newRating,
-      delta:       r.newRating - r.oldRating,
-      rank:        r.rank,
-    })),
+    problemsByTag:    tagMap,
+    diffHistogram:    detailedDiffMap,
+    problemsByDifficulty: detailedDiffMap,
+    ratingHistory:    ratingHistory,
+    contestStats: ratings.length > 0 ? {
+      bestRank,
+      worstRank,
+      averageRank: sumRank / ratings.length,
+      maxGain,
+      maxLoss
+    } : null,
     lastSyncedAt: new Date().toISOString(),
   };
 }

@@ -13,6 +13,7 @@ import SeniorProfile from './pages/SeniorProfile';
 import ProfileComparator from './pages/ProfileComparator';
 import ResumeBuilder from './pages/ResumeBuilder';
 import CpDashboard from './pages/CpDashboard';
+import CodeforcesAnalytics from './pages/CodeforcesAnalytics';
 import Profile from './pages/Profile';
 import Contests from './pages/Contests';
 import ChatPage from './pages/ChatPage';
@@ -114,6 +115,7 @@ function App() {
         <Route path="/compare" element={<ProtectedLayout><ProfileComparator /></ProtectedLayout>} />
         <Route path="/resume" element={<ProtectedLayout><ResumeBuilder /></ProtectedLayout>} />
         <Route path="/cp" element={<ProtectedLayout><CpDashboard /></ProtectedLayout>} />
+        <Route path="/cp/codeforces" element={<ProtectedLayout><CodeforcesAnalytics /></ProtectedLayout>} />
         <Route path="/contests" element={<ProtectedLayout><Contests /></ProtectedLayout>} />
         <Route path="/chat" element={<ProtectedLayout><ChatPage /></ProtectedLayout>} />
         <Route path="/chat/:userId" element={<ProtectedLayout><ChatPage /></ProtectedLayout>} />

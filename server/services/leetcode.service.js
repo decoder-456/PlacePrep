@@ -25,6 +25,10 @@ const QUERIES = {
           ranking
           userAvatar
           realName
+          countryName
+          aboutMe
+          company
+          school
         }
         badges {
           name
@@ -78,6 +82,7 @@ const fetchGraphQL = async (query, variables) => {
   return response.data.data;
 };
 
+
 export const fetchLeetCodeStats = async (username) => {
   if (!username) throw new Error('LeetCode username is required');
 
@@ -115,7 +120,8 @@ export const fetchLeetCodeStats = async (username) => {
     }))
     .slice(0, 50);
 
-  return {
+
+  const payload = {
     totalSolved: getSolvedByDifficulty('All'),
     easySolved: getSolvedByDifficulty('Easy'),
     mediumSolved: getSolvedByDifficulty('Medium'),
@@ -126,7 +132,15 @@ export const fetchLeetCodeStats = async (username) => {
     badges: (user.badges || []).map((b) => b.name).slice(0, 20),
     submissionCalendar,
     contestHistory,
+    avatar: user.profile?.userAvatar,
+    country: user.profile?.countryName,
+    company: user.profile?.company,
+    school: user.profile?.school,
+    aboutMe: user.profile?.aboutMe,
+    realName: user.profile?.realName,
   };
+
+  return payload;
 };
 
 export default { fetchLeetCodeStats };

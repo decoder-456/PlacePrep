@@ -8,6 +8,7 @@ import {
 import cpApi from '../api/cpApi';
 import profileApi from '../api/profileApi';
 import { useAuthStore } from '../store/authStore';
+import { Link } from 'react-router-dom';
 
 const TABS = ['Overview', 'LeetCode', 'Codeforces', 'CodeChef', 'AtCoder', 'GitHub'];
 
@@ -603,6 +604,16 @@ export default function CpDashboard() {
             <ProfileNotConnected platform="Codeforces" onGoToOverview={() => setActiveTab('Overview')} />
           ) : (
           <div className="space-y-10 animate-slide-up">
+            <div className="flex justify-between items-center bg-indigo-50/50 p-6 rounded-[24px] border border-indigo-100">
+              <div>
+                <h3 className="text-xl font-display font-black text-indigo-900 mb-1">Codeforces Analytics</h3>
+                <p className="text-indigo-600/80 text-sm font-medium">Explore deeper insights, topic analysis, and AI coaching for Codeforces.</p>
+              </div>
+              <Link to="/cp/codeforces" className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-lg shadow-indigo-600/30 transition-all hover:-translate-y-0.5 whitespace-nowrap">
+                View Full Analytics →
+              </Link>
+            </div>
+            
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-8">
               <PremiumStatCard label="Rating" value={cf.rating || '—'} icon="⭐️" gradient={GRADIENTS.blue} />
               <PremiumStatCard label="Max Rating" value={cf.maxRating || '—'} icon="🚀" gradient={GRADIENTS.purple} delay={100} />
