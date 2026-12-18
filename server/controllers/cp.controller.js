@@ -1,46 +1,49 @@
-import User from '../models/User.js';
-import CpStats from '../models/CpStats.js';
-import { AppError } from '../middleware/errorHandler.js';
-import { aggregateUserCpStats, getCpStats } from '../services/cpAggregator.service.js';
+import User from "../models/User.js";
+import CpStats from "../models/CpStats.js";
+import { AppError } from "../middleware/errorHandler.js";
+import {
+  aggregateUserCpStats,
+  getCpStats,
+} from "../services/cpAggregator.service.js";
 
 /**
- * POST /api/cp/sync — trigger manual sync for current user
+ * POST /api/cp/sync — trigger manual live sync for current user
  */
 export const syncMyCpStats = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id).lean();
-    const handles = user.cpHandles || {};
+    const handles = user?.cpHandles || {};
 
-    const hasHandles = Object.values(handles).some((h) => h && h.trim() !== '');
+    const hasHandles = Object.values(handles).some((h) => h && h.trim() !== "");
     if (!hasHandles) {
-      throw new AppError('No CP handles configured. Please add your handles first.', 400);
+      throw new AppError(
+        "No CP handles configured. Please add your handles first.",
+        400,
+      );
     }
 
-    // Mark as syncing
     await CpStats.findOneAndUpdate(
       { user: req.user._id },
-      { $set: { syncStatus: 'syncing' } },
-      { upsert: true }
+      { $set: { syncStatus: "syncing" } },
+      { upsert: true },
     );
 
-    // Run sync in background — return immediately
-    setImmediate(async () => {
-      try {
-        await aggregateUserCpStats(req.user._id, handles);
-      } catch (err) {
-        console.error('[CP Sync] Error:', err.message);
-        await CpStats.findOneAndUpdate(
-          { user: req.user._id },
-          { $set: { syncStatus: 'error', syncError: err.message } }
-        );
-      }
+    const updatedStats = await aggregateUserCpStats(req.user._id, handles, {
+      forceRefresh: true,
     });
 
     res.json({
       success: true,
-      message: 'Sync started. Your stats will be updated shortly.',
+      message: updatedStats.syncError
+        ? `Synced with warnings: ${updatedStats.syncError}`
+        : "All connected platforms synced successfully.",
+      data: updatedStats,
     });
   } catch (err) {
+    await CpStats.findOneAndUpdate(
+      { user: req.user._id },
+      { $set: { syncStatus: "error", syncError: err.message } },
+    ).catch(() => {});
     next(err);
   }
 };
@@ -55,7 +58,7 @@ export const getMyCpStats = async (req, res, next) => {
       return res.json({
         success: true,
         data: null,
-        message: 'No stats yet. Add your CP handles and trigger a sync.',
+        message: "No stats yet. Add your CP handles and trigger a sync.",
       });
     }
     res.json({ success: true, data: stats });
@@ -70,7 +73,7 @@ export const getMyCpStats = async (req, res, next) => {
 export const getUserCpStats = async (req, res, next) => {
   try {
     const stats = await getCpStats(req.params.userId);
-    if (!stats) throw new AppError('CP stats not found for this user', 404);
+    if (!stats) throw new AppError("CP stats not found for this user", 404);
     res.json({ success: true, data: stats });
   } catch (err) {
     next(err);
@@ -82,20 +85,20 @@ export const getUserCpStats = async (req, res, next) => {
  */
 export const getLeaderboard = async (req, res, next) => {
   try {
-    const { limit = 20, platform = 'total' } = req.query;
+    const { limit = 20, platform = "total" } = req.query;
 
-    let sortField = 'aggregated.totalProblems';
-    if (platform === 'leetcode') sortField = 'leetcode.contestRating';
-    if (platform === 'codeforces') sortField = 'codeforces.rating';
+    let sortField = "aggregated.totalProblems";
+    if (platform === "leetcode") sortField = "leetcode.contestRating";
+    if (platform === "codeforces") sortField = "codeforces.rating";
 
     const stats = await CpStats.find({})
-      .populate('user', 'name avatar college branch graduationYear role')
+      .populate("user", "name avatar college branch graduationYear role")
       .sort({ [sortField]: -1 })
       .limit(parseInt(limit, 10))
       .lean();
 
     const leaderboard = stats
-      .filter((s) => s.user) // Only include users that exist
+      .filter((s) => s.user)
       .map((s, i) => ({
         rank: i + 1,
         user: s.user,
@@ -119,7 +122,9 @@ export const getLeaderboard = async (req, res, next) => {
 export const getMyStreak = async (req, res, next) => {
   try {
     const stats = await CpStats.findOne({ user: req.user._id })
-      .select('aggregated.overallStreak leetcode.streak github.currentStreak github.longestStreak lastUpdated')
+      .select(
+        "aggregated.overallStreak leetcode.streak github.currentStreak github.longestStreak lastUpdated",
+      )
       .lean();
 
     if (!stats) {

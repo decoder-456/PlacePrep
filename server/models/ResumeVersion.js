@@ -9,17 +9,30 @@ const resumeVersionSchema = new mongoose.Schema(
     },
     title: {
       type: String,
-      default: 'Version',
+      trim: true,
+      maxlength: 200,
+      default: 'Resume Snapshot',
     },
     userData: {
-      type: Object, // The structured JSON format (personal, education, etc.)
+      type: Object, // Structured JSON (personal, education, experience, projects, skills, etc.)
       required: true,
     },
     latex: {
       type: String,
+      default: '',
     },
     targetCompany: {
       type: String,
+      trim: true,
+      default: '',
+    },
+    templateId: {
+      type: String,
+      default: 'classic',
+    },
+    jobDescription: {
+      type: String,
+      default: '',
     },
     score: {
       type: Number,

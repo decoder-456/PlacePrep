@@ -19,10 +19,12 @@ import { StateGraph, Annotation, END } from '@langchain/langgraph';
 import { getGemini } from './embeddings.js';
 import { getTemplate } from './templates.js';
 
-// ─── State definition ─────────────────────────────────────────────────────────
+const MAX_ITERATIONS = 3;
+
 const ResumeState = Annotation.Root({
   userData: Annotation({ reducer: (x, y) => y ?? x, default: () => ({}) }),
   targetCompany: Annotation({ reducer: (x, y) => y ?? x, default: () => '' }),
+  jobDescription: Annotation({ reducer: (x, y) => y ?? x, default: () => '' }),
   templateId: Annotation({ reducer: (x, y) => y ?? x, default: () => 'classic' }),
   latex: Annotation({ reducer: (x, y) => y ?? x, default: () => '' }),
   score: Annotation({ reducer: (x, y) => y ?? x, default: () => 0 }),
@@ -33,7 +35,6 @@ const ResumeState = Annotation.Root({
   emit: Annotation({ reducer: (x, y) => y ?? x, default: () => () => {} }),
 });
 
-// ─── Helper: call Gemini ──────────────────────────────────────────────────────
 const callGemini = async (prompt, jsonMode = false) => {
   const gemini = getGemini();
   const model = gemini.getGenerativeModel({
@@ -44,91 +45,155 @@ const callGemini = async (prompt, jsonMode = false) => {
   return result.response.text();
 };
 
-// ─── Node: fill_template ─────────────────────────────────────────────────────
+const stripFences = (text = '') =>
+  text
+    .replace(/^```(?:latex|tex)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+const FORMAT_SYSTEM_RULES = `
+STRICT LATEX TEMPLATE FORMAT (MUST MATCH EXACTLY):
+1. Use ONLY packages loaded in the preamble: fullpage, titlesec, enumitem, hyperref, fancyhdr, fontawesome5.
+2. NEVER use undefined custom macros (no \\resumeSubheading, \\resumeProjectHeading, \\resumeItem, or \\simpleicon).
+3. Escape special LaTeX characters in user text: %, &, _, #, $ (except $|$ separators).
+4. Follow this exact section order and LaTeX syntax (omit a section ONLY if the user provided no data for it):
+
+%-------------------- HEADING --------------------
+\\begin{center}
+    {\\Large \\textbf{FULL NAME}}\\\\[5pt]
+    Phone \\;|\\;
+    \\href{mailto:email}{\\faEnvelope\\ email} \\;|\\;
+    \\href{https://linkedin...}{\\faLinkedin\\ LinkedIn} \\;|\\;
+    \\href{https://github...}{\\faGithub\\ GitHub}
+\\end{center}
+
+%-------------------- PROFESSIONAL SUMMARY --------------------
+\\section{Professional Summary}
+2--3 concise lines tailored to the target role and Job Description.
+
+%-------------------- EDUCATION --------------------
+\\section{Education}
+\\textbf{University / College Name} \\hfill City, State\\\\
+\\textit{Degree in Branch | CGPA: X.XX} \\hfill Month Year -- Present
+
+%-------------------- EXPERIENCE --------------------
+\\section{Experience}
+\\textbf{Company Name -- Job Title} \\hfill Month Year -- Month Year\\\\
+\\textit{Technologies / Tools Used}
+\\begin{itemize}
+    \\item Action verb + concrete contribution + measurable impact.
+\\end{itemize}
+
+%-------------------- PROJECTS --------------------
+\\section{Projects}
+\\textbf{Project Name -- Short Description} \\hfill Month Year -- Present\\\\
+\\textit{Tech 1, Tech 2, Tech 3} \\hfill \\href{https://...}{GitHub} $|$ \\href{https://...}{Live Demo}
+\\begin{itemize}
+    \\item Action verb + technical implementation + measurable outcome.
+\\end{itemize}
+
+%-------------------- SKILLS --------------------
+\\section{Skills}
+\\begin{itemize}[itemsep=2pt]
+    \\item \\textbf{Programming Languages:} ...
+    \\item \\textbf{Web Technologies:} ...
+    \\item \\textbf{Core Computer Science:} ...
+    \\item \\textbf{AI \\& Data Analysis:} ...
+    \\item \\textbf{Developer Tools:} ...
+\\end{itemize}
+
+%-------------------- ACHIEVEMENTS --------------------
+\\section{Achievements}
+\\begin{itemize}[itemsep=2pt]
+    \\item \\textbf{Title:} Measurable achievement details.
+\\end{itemize}
+
+%-------------------- CERTIFICATIONS --------------------
+\\section{Certifications}
+\\begin{itemize}[itemsep=2pt]
+    \\item Certification Name -- Issuing Organization \\hfill Year
+\\end{itemize}
+
+%-------------------- CODING PROFILES --------------------
+\\section{Coding Profiles}
+\\begin{itemize}[itemsep=2pt]
+    \\item LeetCode: \\href{https://...}{leetcode.com/...}
+    \\item Codeforces: \\href{https://...}{codeforces.com/profile/...}
+    \\item GitHub: \\href{https://...}{github.com/...}
+\\end{itemize}
+
+5. Keep the entire resume cleanly fitting on ONE page without inventing fake facts.
+`;
+
+// ─── Node 1: fill_template ───────────────────────────────────────────────────
 const fillTemplate = async (state) => {
-  const { userData, targetCompany, templateId, emit } = state;
+  const { userData, targetCompany, jobDescription, templateId, emit } = state;
 
-  emit({ event: 'step', data: { node: 'fill_template', message: '✦ Filling LaTeX template with your data...' } });
+  emit({
+    event: 'step',
+    data: { node: 'fill_template', message: 'Generating initial LaTeX resume tailored to your profile & JD...' },
+  });
 
-  const prompt = `You are an expert LaTeX resume writer. Your job is to fill a Jake Gutierrez LaTeX resume template with the user's data.
+  const prompt = `You are an expert LaTeX resume writer.
+Generate ONLY the LaTeX body that goes INSIDE \\begin{document} ... \\end{document} (do NOT include \\documentclass, \\usepackage, \\begin{document}, or \\end{document}).
 
-INSTRUCTIONS:
-- Return ONLY the LaTeX content that goes INSIDE \\begin{document}...\\end{document}
-- Do NOT include \\documentclass, \\usepackage, or \\begin{document}/\\end{document} wrappers
-- Use ONLY these custom commands (they are already defined in the preamble):
-    \\resumeSubheading{Company/Institution}{Duration}{Role/Degree}{Location}
-    \\resumeProjectHeading{\\textbf{Name} $|$ \\emph{Tech}}{Duration}
-    \\resumeItem{bullet text}
-    \\resumeSubHeadingListStart ... \\resumeSubHeadingListEnd
-    \\resumeItemListStart ... \\resumeItemListEnd
-- Start with \\begin{center} block for name/contact
-- IMPORTANT: For all contact info (phone, email, linkedin, github, leetcode, codeforces), you MUST use icons from fontawesome5 and simpleicons. Examples: \\faIcon{phone}, \\faIcon{envelope}, \\faIcon{linkedin}, \\faIcon{github}, \\simpleicon{leetcode}, \\simpleicon{codeforces}.
-- Sections: Education, Experience (if provided), Projects, Skills, Achievements (if provided)
-- Write bullet points as action-oriented, quantified achievements
-- Keep bullets concise: ideally 1 line, maximum 2 lines
-- Remove repetition across sections and prioritize the strongest details
-- Aim for a polished one-page resume whenever reasonably possible
-- Use strong verbs: Developed, Architected, Optimized, Implemented, Reduced, Increased
-- Target company: ${targetCompany || 'General software engineering roles'}
-- Be ATS-friendly: include relevant technical keywords throughout
+${FORMAT_SYSTEM_RULES}
+
+TARGET COMPANY: ${targetCompany || 'Software Engineering Roles'}
+JOB DESCRIPTION:
+${jobDescription || 'Not provided — optimize for general SDE / Full-Stack engineering roles.'}
 
 USER DATA (JSON):
 ${JSON.stringify(userData, null, 2)}
 
-Return only the LaTeX body content (no preamble).`;
+Tailor the Professional Summary, bullets, and skills to match the Job Description naturally without fabricating experience. Return ONLY raw LaTeX body.`;
 
-  const latexBody = await callGemini(prompt);
+  const body = stripFences(await callGemini(prompt));
+  const template = getTemplate(templateId);
+  const latex = template.replace('%%CONTENT%%', body);
 
-  // Clean potential markdown code fences
-  const cleaned = latexBody
-    .replace(/^```latex\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/```\s*$/i, '')
-    .trim();
-
-  const latexTemplate = getTemplate(templateId);
-  const latex = latexTemplate.replace('%%CONTENT%%', cleaned);
   emit({ event: 'latex', data: { latex, iteration: 0 } });
-
   return { latex, iteration: 0 };
 };
 
-// ─── Node: score_ats ─────────────────────────────────────────────────────────
+// ─── Node 2: score_ats ───────────────────────────────────────────────────────
 const scoreAts = async (state) => {
-  const { latex, targetCompany, iteration, emit } = state;
+  const { latex, targetCompany, jobDescription, iteration, emit } = state;
 
   emit({
     event: 'step',
-    data: { node: 'score_ats', message: `✦ Scoring ATS compatibility (iteration ${iteration + 1})...` },
+    data: {
+      node: 'score_ats',
+      message: `Evaluating ATS & JD alignment (Iteration ${iteration + 1}/${MAX_ITERATIONS})...`,
+    },
   });
 
-  const prompt = `You are an ATS (Applicant Tracking System) expert. Analyze this LaTeX resume for ATS compatibility.
-Target company/role: ${targetCompany || 'General software engineering'}
+  const prompt = `You are a strict ATS (Applicant Tracking System) evaluator.
+Analyze this LaTeX resume against the Target Company and Job Description.
 
-RESUME (LaTeX source — analyze the text content, ignore formatting commands):
+TARGET COMPANY: ${targetCompany || 'General SWE'}
+JOB DESCRIPTION:
+${jobDescription || 'General Software Engineering role'}
+
+LATEX RESUME:
 ${latex}
 
-Return a JSON object with EXACTLY this structure (no extra text):
+Return ONLY valid JSON with this exact structure:
 {
   "score": <integer 0-100>,
   "scoreBreakdown": {
-    "keywords": <integer 0-10>,
-    "formatting": <integer 0-10>,
-    "readability": <integer 0-10>,
-    "skills": <integer 0-15>,
-    "experience": <integer 0-25>,
-    "education": <integer 0-10>,
-    "actionVerbs": <integer 0-10>,
-    "resumeLength": <integer 0-5>,
-    "contactInfo": <integer 0-5>
+    "keywords": <integer 0-25>,
+    "impact": <integer 0-25>,
+    "formatting": <integer 0-25>,
+    "jdAlignment": <integer 0-25>
   },
   "strengths": ["<string>"],
   "weaknesses": ["<string>"],
   "suggestions": [
     {
       "section": "<section name>",
-      "issue": "<what is wrong or missing>",
-      "fix": "<specific improved bullet point or text>"
+      "issue": "<what is weak or missing>",
+      "fix": "<specific improved bullet or keyword addition>"
     }
   ],
   "missingKeywords": ["<keyword>"]
@@ -136,30 +201,19 @@ Return a JSON object with EXACTLY this structure (no extra text):
 
   let analysis;
   try {
-    const raw = await callGemini(prompt, true);
-    analysis = JSON.parse(raw);
+    analysis = JSON.parse(await callGemini(prompt, true));
   } catch {
     analysis = {
-      score: 62,
-      scoreBreakdown: {
-        keywords: 6,
-        formatting: 6,
-        readability: 6,
-        skills: 10,
-        experience: 15,
-        education: 6,
-        actionVerbs: 6,
-        resumeLength: 4,
-        contactInfo: 3
-      },
-      strengths: ['Has project section', 'Contains contact information'],
-      weaknesses: ['Bullet points lack quantification', 'Missing target company keywords'],
-      suggestions: [{ section: 'Projects', issue: 'No metrics', fix: 'Add measurable outcomes (e.g., reduced latency by 40%)' }],
+      score: 68,
+      scoreBreakdown: { keywords: 16, impact: 17, formatting: 20, jdAlignment: 15 },
+      strengths: ['Clean one-page structure'],
+      weaknesses: ['Needs stronger JD keyword alignment and quantified metrics'],
+      suggestions: [{ section: 'Projects', issue: 'Add measurable impact', fix: 'Quantify latency, users, or efficiency gains.' }],
       missingKeywords: [],
     };
   }
 
-  const score = Math.max(0, Math.min(100, analysis.score || 62));
+  const score = Math.max(0, Math.min(100, Number(analysis.score) || 68));
 
   emit({
     event: 'score',
@@ -182,140 +236,103 @@ Return a JSON object with EXACTLY this structure (no extra text):
   };
 };
 
-// ─── Node: optimize_latex ────────────────────────────────────────────────────
+// ─── Node 3: optimize_latex ──────────────────────────────────────────────────
 const optimizeLatex = async (state) => {
-  const { latex, suggestions, weaknesses, missingKeywords, targetCompany, iteration, emit } = state;
+  const { latex, suggestions, weaknesses, missingKeywords, targetCompany, jobDescription, iteration, emit } = state;
+  const nextIteration = iteration + 1;
 
   emit({
     event: 'step',
-    data: { node: 'optimize_latex', message: `✦ Optimizing resume to boost ATS score (pass ${iteration + 1})...` },
+    data: {
+      node: 'optimize_latex',
+      message: `Optimizing LaTeX & weaving missing JD keywords (Pass ${nextIteration + 1}/${MAX_ITERATIONS})...`,
+    },
   });
 
   const suggestionText = (suggestions || [])
     .slice(0, 5)
-    .map((s, i) => `${i + 1}. [${s.section}] ${s.issue} → ${s.fix}`)
+    .map((s, i) => `${i + 1}. [${s.section}] ${s.issue} -> ${s.fix}`)
     .join('\n');
 
-  const prompt = `You are an expert LaTeX resume optimizer. Improve this resume based on the ATS feedback.
+  const prompt = `You are an expert LaTeX resume optimizer. Improve this resume to maximize ATS score and JD match.
 
-TARGET: ${targetCompany || 'General software engineering'}
+${FORMAT_SYSTEM_RULES}
+
+TARGET COMPANY: ${targetCompany || 'General SWE'}
+JOB DESCRIPTION:
+${jobDescription || 'General Software Engineering'}
+
 CURRENT SCORE: ${state.score}/100
-
-WEAKNESSES TO ADDRESS:
-${(weaknesses || []).join('\n')}
-
-MISSING KEYWORDS TO WEAVE IN:
-${(missingKeywords || []).slice(0, 10).join(', ')}
-
+WEAKNESSES: ${(weaknesses || []).join('; ')}
+MISSING KEYWORDS: ${(missingKeywords || []).slice(0, 12).join(', ')}
 SPECIFIC FIXES:
 ${suggestionText}
 
-CURRENT LATEX RESUME:
+CURRENT COMPLETE LATEX:
 ${latex}
 
-INSTRUCTIONS:
-- Return the COMPLETE improved LaTeX document (include \\documentclass preamble and everything)
-- Rewrite weak bullet points to include action verbs + metrics
-- Rewrite long bullets into concise ATS-friendly bullets
-- Remove repeated ideas and keep the strongest evidence only
-- Preserve readability while making the resume fit one page whenever reasonably possible
-- Add missing keywords naturally — don't stuff them
-- Keep the Jake Gutierrez template commands and structure
-- If content is still too long, shorten less important details before reducing font size
-- You may tighten margins, spacing, and font size only after content is compacted
-- Do NOT add placeholder text like [X%] or [N users] — use realistic estimates based on context`;
+Return the COMPLETE improved LaTeX document starting with \\documentclass and ending with \\end{document}.
+Do NOT invent fake companies, degrees, or placeholder brackets like [X%]. Return ONLY raw LaTeX.`;
 
-  let improvedLatex;
+  let improved = latex;
   try {
-    improvedLatex = await callGemini(prompt);
+    const cleaned = stripFences(await callGemini(prompt));
+    if (cleaned.startsWith('\\documentclass') && cleaned.includes('\\end{document}')) {
+      improved = cleaned;
+    }
   } catch {
-    improvedLatex = latex;
+    // Keep previous valid LaTeX
   }
 
-  // Clean markdown fences if present
-  const cleaned = improvedLatex
-    .replace(/^```latex\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/```\s*$/i, '')
-    .trim();
-
-  const newLatex = cleaned.startsWith('\\documentclass') ? cleaned : latex;
-  const newIteration = iteration + 1;
-
-  emit({ event: 'latex', data: { latex: newLatex, iteration: newIteration } });
-  emit({
-    event: 'step',
-    data: { node: 'optimize_latex', message: `✓ Optimization pass ${newIteration} complete. Re-scoring...` },
-  });
-
-  return { latex: newLatex, iteration: newIteration };
+  emit({ event: 'latex', data: { latex: improved, iteration: nextIteration } });
+  return { latex: improved, iteration: nextIteration };
 };
 
-// ─── Conditional edge: should we optimize more? ───────────────────────────────
+// ─── Node 4: finalize_latex ──────────────────────────────────────────────────
 const finalizeLatex = async (state) => {
   const { latex, targetCompany, iteration, emit } = state;
 
   emit({
     event: 'step',
-    data: { node: 'finalize_latex', message: 'Compacting layout and polishing for a one-page resume...' },
+    data: { node: 'finalize_latex', message: 'Polishing final one-page LaTeX layout for Overleaf...' },
   });
 
-  const prompt = `You are a senior resume editor and LaTeX layout specialist.
+  const prompt = `You are a LaTeX layout specialist. Polish this resume so it compiles cleanly on Overleaf and fits neatly on ONE page.
 
-TARGET: ${targetCompany || 'General software engineering'}
+${FORMAT_SYSTEM_RULES}
 
-CURRENT LATEX RESUME:
+TARGET COMPANY: ${targetCompany || 'General SWE'}
+
+LATEX:
 ${latex}
 
-Return the COMPLETE final LaTeX document.
+Verify all braces {}, environments (\\begin/\\end), and special characters (%, &, _, #) are properly escaped.
+Return ONLY the complete raw LaTeX document (\\documentclass ... \\end{document}).`;
 
-FINALIZATION RULES:
-- Optimize and compact the content after generation/editing.
-- Remove unnecessary repetition across experience, projects, skills, and achievements.
-- Rewrite long bullets into concise, ATS-friendly bullets with strong verbs and measurable impact.
-- Preserve important technical keywords naturally.
-- Make the resume fit on one page whenever reasonably possible without losing important information.
-- First shorten less important details and redundant bullets; only then adjust spacing, margins, or font size.
-- Preserve formatting, readability, Jake Gutierrez commands, and ATS-friendly text.
-- Use tight but professional spacing; do not make the page look cramped.
-- Do not invent facts, metrics, tools, roles, dates, or links.
-- Return only LaTeX, no markdown fences or commentary.`;
-
-  let finalLatex;
+  let finalLatex = latex;
   try {
-    finalLatex = await callGemini(prompt);
+    const cleaned = stripFences(await callGemini(prompt));
+    if (cleaned.startsWith('\\documentclass') && cleaned.includes('\\end{document}')) {
+      finalLatex = cleaned;
+    }
   } catch {
-    finalLatex = latex;
+    // Keep last valid LaTeX
   }
 
-  const cleaned = finalLatex
-    .replace(/^```latex\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/```\s*$/i, '')
-    .trim();
-
-  const newLatex = cleaned.startsWith('\\documentclass') ? cleaned : latex;
-
-  emit({ event: 'latex', data: { latex: newLatex, iteration: iteration + 1 } });
-  emit({
-    event: 'step',
-    data: { node: 'finalize_latex', message: 'Final one-page optimization complete.' },
-  });
-
-  return { latex: newLatex };
+  emit({ event: 'latex', data: { latex: finalLatex, iteration } });
+  return { latex: finalLatex };
 };
 
+// Max 3 total iterations (iteration 0, 1, 2)
 const shouldOptimize = (state) => {
-  const MAX_ITERATIONS = 3;
-  if (state.score < 75 && state.iteration < MAX_ITERATIONS) {
+  if (state.score < 82 && state.iteration < MAX_ITERATIONS - 1) {
     return 'optimize_latex';
   }
   return 'finalize_latex';
 };
 
-// ─── Build and compile the graph ──────────────────────────────────────────────
-const buildResumeGraph = () => {
-  const graph = new StateGraph(ResumeState)
+const buildResumeGraph = () =>
+  new StateGraph(ResumeState)
     .addNode('fill_template', fillTemplate)
     .addNode('score_ats', scoreAts)
     .addNode('optimize_latex', optimizeLatex)
@@ -327,25 +344,22 @@ const buildResumeGraph = () => {
       finalize_latex: 'finalize_latex',
     })
     .addEdge('optimize_latex', 'score_ats')
-    .addEdge('finalize_latex', END);
+    .addEdge('finalize_latex', END)
+    .compile();
 
-  return graph.compile();
-};
-
-// ─── Public API ───────────────────────────────────────────────────────────────
-/**
- * Run the resume agent, streaming all events via the emit callback.
- * @param {object} userData      — Structured resume data from the form
- * @param {string} targetCompany
- * @param {string} templateId
- * @param {function} emit        — ({ event, data }) => void
- */
-export const runResumeAgent = async (userData, targetCompany, templateId, emit) => {
+export const runResumeAgent = async (
+  userData,
+  targetCompany,
+  templateId,
+  emit,
+  jobDescription = ''
+) => {
   const app = buildResumeGraph();
 
   const finalState = await app.invoke({
     userData,
     targetCompany,
+    jobDescription,
     templateId,
     emit,
     latex: '',
@@ -361,11 +375,34 @@ export const runResumeAgent = async (userData, targetCompany, templateId, emit) 
     data: {
       latex: finalState.latex,
       score: finalState.score,
-      totalIterations: finalState.iteration,
+      totalIterations: finalState.iteration + 1,
     },
   });
 
   return finalState;
 };
 
-export default { runResumeAgent };
+export const refineResumeLatex = async (currentLatex, userFeedback, jobDescription = '') => {
+  const prompt = `You are an expert LaTeX resume editor. Apply the user's requested changes to the LaTeX resume while strictly preserving the exact template format and Overleaf compatibility.
+
+${FORMAT_SYSTEM_RULES}
+
+JOB DESCRIPTION CONTEXT:
+${jobDescription || 'Not provided'}
+
+USER REQUESTED CHANGES:
+${userFeedback}
+
+CURRENT LATEX RESUME:
+${currentLatex}
+
+Return ONLY the complete updated LaTeX document (\\documentclass ... \\end{document}). No markdown fences or explanation.`;
+
+  const cleaned = stripFences(await callGemini(prompt));
+  if (!cleaned.startsWith('\\documentclass') || !cleaned.includes('\\end{document}')) {
+    throw new Error('AI returned incomplete LaTeX. Please try rephrasing your change request.');
+  }
+  return cleaned;
+};
+
+export default { runResumeAgent, refineResumeLatex };

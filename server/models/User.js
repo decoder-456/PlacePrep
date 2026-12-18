@@ -1,41 +1,41 @@
-import mongoose from 'mongoose';
-import bcrypt from 'bcryptjs';
+import mongoose from "mongoose";
+import bcrypt from "bcryptjs";
 
 const userSchema = new mongoose.Schema(
   {
     name: {
       type: String,
-      required: [true, 'Name is required'],
+      required: [true, "Name is required"],
       trim: true,
-      maxlength: [100, 'Name cannot exceed 100 characters'],
+      maxlength: [100, "Name cannot exceed 100 characters"],
     },
     email: {
       type: String,
-      required: [true, 'Email is required'],
+      required: [true, "Email is required"],
       unique: true,
       lowercase: true,
       trim: true,
-      match: [/^\S+@\S+\.\S+$/, 'Please enter a valid email'],
+      match: [/^\S+@\S+\.\S+$/, "Please enter a valid email"],
     },
     password: {
       type: String,
-      required: [true, 'Password is required'],
-      minlength: [8, 'Password must be at least 8 characters'],
+      required: [true, "Password is required"],
+      minlength: [8, "Password must be at least 8 characters"],
       select: false,
     },
     role: {
       type: String,
-      enum: ['student', 'senior', 'admin'],
-      default: 'student',
+      enum: ["student", "senior", "admin"],
+      default: "student",
     },
     avatar: {
       type: String,
-      default: '',
+      default: "",
     },
     college: {
       type: String,
       trim: true,
-      maxlength: [200, 'College name cannot exceed 200 characters'],
+      maxlength: [200, "College name cannot exceed 200 characters"],
     },
     branch: {
       type: String,
@@ -43,20 +43,20 @@ const userSchema = new mongoose.Schema(
     },
     graduationYear: {
       type: Number,
-      min: [2000, 'Invalid graduation year'],
-      max: [2035, 'Invalid graduation year'],
+      min: [2000, "Invalid graduation year"],
+      max: [2035, "Invalid graduation year"],
     },
     cgpa: {
       type: Number,
-      min: [0, 'CGPA cannot be negative'],
-      max: [10, 'CGPA cannot exceed 10'],
+      min: [0, "CGPA cannot be negative"],
+      max: [10, "CGPA cannot exceed 10"],
     },
     cpHandles: {
-      leetcode: { type: String, trim: true, default: '' },
-      codeforces: { type: String, trim: true, default: '' },
-      codechef: { type: String, trim: true, default: '' },
-      atcoder: { type: String, trim: true, default: '' },
-      github: { type: String, trim: true, default: '' },
+      leetcode: { type: String, trim: true, default: "" },
+      codeforces: { type: String, trim: true, default: "" },
+      codechef: { type: String, trim: true, default: "" },
+      atcoder: { type: String, trim: true, default: "" },
+      github: { type: String, trim: true, default: "" },
     },
     isVerified: {
       type: Boolean,
@@ -96,6 +96,14 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    isResumePublic: { type: Boolean, default: false },
+    resumeUrl: { type: String, default: "" },
+    resumeCloudinaryId: { type: String, default: "" },
+    resumeResourceType: { type: String, default: "image" }, 
+    resumeOriginalName: { type: String, default: "" },
+    resumeFileSize: { type: Number, default: 0 },
+    resumeFileType: { type: String, default: "" },
+    resumeUploadDate: { type: Date, default: null },
   },
   {
     timestamps: true,
@@ -108,12 +116,12 @@ const userSchema = new mongoose.Schema(
         return ret;
       },
     },
-  }
+  },
 );
 
 // Hash password before saving
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) return next();
+userSchema.pre("save", async function (next) {
+  if (!this.isModified("password")) return next();
   this.password = await bcrypt.hash(this.password, 12);
   next();
 });
@@ -137,5 +145,5 @@ userSchema.index({ role: 1 });
 userSchema.index({ college: 1 });
 userSchema.index({ graduationYear: 1 });
 
-const User = mongoose.model('User', userSchema);
+const User = mongoose.model("User", userSchema);
 export default User;

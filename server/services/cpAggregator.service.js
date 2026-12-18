@@ -1,59 +1,87 @@
-import { fetchLeetCodeStats } from './leetcode.service.js';
-import { fetchCodeforcesStats } from './codeforces.service.js';
-import { fetchCodeChefStats } from './codechef.service.js';
-import { fetchAtCoderStats } from './atcoder.service.js';
-import { fetchGitHubStats } from './github.service.js';
-import CpStats from '../models/CpStats.js';
+import { fetchLeetCodeStats } from "./leetcode.service.js";
+import { fetchCodeforcesStats } from "./codeforces.service.js";
+import { fetchCodeChefStats } from "./codechef.service.js";
+import { fetchAtCoderStats } from "./atcoder.service.js";
+import { fetchGitHubStats } from "./github.service.js";
+import CpStats from "../models/CpStats.js";
+
+const normalizeHandle = (raw) =>
+  String(raw || "")
+    .trim()
+    .replace(/^@/, "")
+    .replace(/^(https?:\/\/)?(www\.)?[^/]+\/(u\/|profile\/|users\/)?/i, "")
+    .split(/[/?#]/)[0]
+    .toLowerCase();
 
 /**
- * Merge multiple submission calendars (unix timestamp → count) into one aggregated map.
- * Converts date strings to a unified YYYY-MM-DD format.
+ * Merge multiple submission calendars into one unified YYYY-MM-DD → count map.
  */
 const mergeCalendars = (...calendars) => {
   const merged = {};
   for (const cal of calendars) {
     if (!cal) continue;
     const entries = cal instanceof Map ? Object.fromEntries(cal) : cal;
-    for (const [key, count] of Object.entries(entries)) {
+    for (const [key, rawCount] of Object.entries(entries)) {
+      const count = Number(rawCount) || 0;
+      if (count <= 0) continue;
+
       let dateKey = key;
-      // LeetCode uses Unix timestamps as keys
       if (/^\d{10}$/.test(key)) {
-        dateKey = new Date(parseInt(key, 10) * 1000).toISOString().split('T')[0];
+        dateKey = new Date(parseInt(key, 10) * 1000)
+          .toISOString()
+          .split("T")[0];
       }
-      merged[dateKey] = (merged[dateKey] || 0) + (count || 0);
+      merged[dateKey] = (merged[dateKey] || 0) + count;
     }
   }
   return merged;
 };
 
 /**
- * Calculate overall streak from a merged daily activity map.
+ * Calculate overall active streak (allows today to be 0 if yesterday was active).
  */
 const calculateOverallStreak = (dailyActivity) => {
-  const today = new Date().toISOString().split('T')[0];
-  const sortedDates = Object.keys(dailyActivity).sort().reverse();
+  const activeDates = Object.keys(dailyActivity)
+    .filter((d) => (Number(dailyActivity[d]) || 0) > 0)
+    .sort()
+    .reverse();
 
-  let streak = 0;
-  let expected = today;
+  if (activeDates.length === 0) return 0;
 
-  for (const date of sortedDates) {
-    if (date === expected && dailyActivity[date] > 0) {
-      streak++;
-      const d = new Date(date);
-      d.setDate(d.getDate() - 1);
-      expected = d.toISOString().split('T')[0];
-    } else if (date < expected) {
-      break;
-    }
+  const today = new Date().toISOString().split("T")[0];
+  const yesterday = new Date(Date.now() - 86400000).toISOString().split("T")[0];
+
+  if (activeDates[0] !== today && activeDates[0] !== yesterday) {
+    return 0;
+  }
+
+  let streak = 1;
+  for (let i = 1; i < activeDates.length; i++) {
+    const gap = Math.round(
+      (new Date(activeDates[i - 1]) - new Date(activeDates[i])) / 86400000,
+    );
+    if (gap === 1) streak++;
+    else break;
   }
   return streak;
 };
 
+const toPlainObject = (val) => {
+  if (!val) return {};
+  return val instanceof Map ? Object.fromEntries(val) : val;
+};
+
 /**
  * Aggregate all CP platform stats for a user.
- * Uses Promise.allSettled to allow partial failures.
+ * @param {string|ObjectId} userId
+ * @param {object} cpHandles
+ * @param {object} options - { forceRefresh?: boolean }
  */
-export const aggregateUserCpStats = async (userId, cpHandles) => {
+export const aggregateUserCpStats = async (
+  userId,
+  cpHandles = {},
+  options = {},
+) => {
   const {
     leetcode: lcHandle,
     codeforces: cfHandle,
@@ -63,69 +91,141 @@ export const aggregateUserCpStats = async (userId, cpHandles) => {
   } = cpHandles;
 
   const tasks = [
-    lcHandle ? fetchLeetCodeStats(lcHandle) : Promise.reject(new Error('No LeetCode handle')),
-    cfHandle ? fetchCodeforcesStats(cfHandle) : Promise.reject(new Error('No CF handle')),
-    ccHandle ? fetchCodeChefStats(ccHandle) : Promise.reject(new Error('No CodeChef handle')),
-    acHandle ? fetchAtCoderStats(acHandle) : Promise.reject(new Error('No AtCoder handle')),
-    ghHandle ? fetchGitHubStats(ghHandle) : Promise.reject(new Error('No GitHub handle')),
+    lcHandle?.trim()
+      ? fetchLeetCodeStats(lcHandle, options)
+      : Promise.resolve(null),
+    cfHandle?.trim()
+      ? fetchCodeforcesStats(cfHandle, options)
+      : Promise.resolve(null),
+    ccHandle?.trim()
+      ? fetchCodeChefStats(ccHandle, options)
+      : Promise.resolve(null),
+    acHandle?.trim()
+      ? fetchAtCoderStats(acHandle, options)
+      : Promise.resolve(null),
+    ghHandle?.trim()
+      ? fetchGitHubStats(ghHandle, options)
+      : Promise.resolve(null),
   ];
 
-  const [lcResult, cfResult, ccResult, acResult, ghResult] = await Promise.allSettled(tasks);
+  const [lcResult, cfResult, ccResult, acResult, ghResult] =
+    await Promise.allSettled(tasks);
 
-  const lc = lcResult.status === 'fulfilled' ? lcResult.value : null;
-  const cf = cfResult.status === 'fulfilled' ? cfResult.value : null;
-  const cc = ccResult.status === 'fulfilled' ? ccResult.value : null;
-  const ac = acResult.status === 'fulfilled' ? acResult.value : null;
-  const gh = ghResult.status === 'fulfilled' ? ghResult.value : null;
+  const lc = lcResult.status === "fulfilled" ? lcResult.value : null;
+  const cf = cfResult.status === "fulfilled" ? cfResult.value : null;
+  const cc = ccResult.status === "fulfilled" ? ccResult.value : null;
+  const ac = acResult.status === "fulfilled" ? acResult.value : null;
+  const gh = ghResult.status === "fulfilled" ? ghResult.value : null;
 
-  // Log any failures
+  const errors = [];
+  const platforms = ["LeetCode", "Codeforces", "CodeChef", "AtCoder", "GitHub"];
   [lcResult, cfResult, ccResult, acResult, ghResult].forEach((r, i) => {
-    if (r.status === 'rejected') {
-      const platforms = ['LeetCode', 'Codeforces', 'CodeChef', 'AtCoder', 'GitHub'];
-      console.warn(`[CPAggregator] ${platforms[i]} failed:`, r.reason?.message);
+    if (r.status === "rejected") {
+      const msg = r.reason?.message || "Unknown error";
+      console.warn(`[CPAggregator] ${platforms[i]} failed:`, msg);
+      errors.push(`${platforms[i]}: ${msg}`);
     }
   });
 
-  // Build GitHub contribution calendar as timestamp → count map
-  const ghCalendar = {};
-  if (gh?.heatmap) {
-    Object.assign(ghCalendar, gh.heatmap);
-  } else if (gh?.contributionCalendar) {
-    for (const { date, count } of gh.contributionCalendar) {
-      ghCalendar[date] = count;
+  const existing = await CpStats.findOne({ user: userId }).lean();
+
+  // Only fall back to existing LeetCode data if it belongs to the same handle
+  const cleanLcHandle = normalizeHandle(lcHandle);
+  const existingLcHandle = normalizeHandle(
+    existing?.leetcode?.username || existing?.leetcode?.handle,
+  );
+  const sameLcHandle =
+    Boolean(cleanLcHandle) &&
+    (!existingLcHandle || existingLcHandle === cleanLcHandle);
+
+  let finalLc = null;
+  if (cleanLcHandle) {
+    if (lc) {
+      const prevCal = sameLcHandle
+        ? toPlainObject(existing?.leetcode?.submissionCalendar)
+        : {};
+      const nextCal = toPlainObject(lc.submissionCalendar);
+
+      finalLc = {
+        ...lc,
+        username: lc.username || cleanLcHandle,
+        // Preserve previous calendar/contest history only if same handle & secondary query transiently returned empty
+        submissionCalendar: Object.keys(nextCal).length > 0 ? nextCal : prevCal,
+        contestHistory:
+          lc.contestHistory?.length > 0
+            ? lc.contestHistory
+            : sameLcHandle
+              ? existing?.leetcode?.contestHistory || []
+              : [],
+        contestRating:
+          lc.contestRating > 0
+            ? lc.contestRating
+            : sameLcHandle
+              ? existing?.leetcode?.contestRating || 0
+              : 0,
+        attendedContestsCount:
+          lc.attendedContestsCount > 0
+            ? lc.attendedContestsCount
+            : sameLcHandle
+              ? existing?.leetcode?.attendedContestsCount || 0
+              : 0,
+      };
+
+      console.log("[CPAggregator] LeetCode synced:", {
+        handle: finalLc.username,
+        totalSolved: finalLc.totalSolved,
+        contestRating: finalLc.contestRating,
+        streak: finalLc.streak,
+        calendarDays: Object.keys(finalLc.submissionCalendar || {}).length,
+        contests: finalLc.contestHistory?.length || 0,
+      });
+    } else if (sameLcHandle && existing?.leetcode) {
+      finalLc = existing.leetcode;
     }
   }
 
-  // Merge all calendars into unified daily activity
+  const finalCf = cfHandle?.trim() ? cf || existing?.codeforces || null : null;
+  const finalCc = ccHandle?.trim() ? cc || existing?.codechef || null : null;
+  const finalAc = acHandle?.trim() ? ac || existing?.atcoder || null : null;
+  const finalGh = ghHandle?.trim() ? gh || existing?.github || null : null;
+
+  // Build GitHub calendar map
+  const ghCalendar = {};
+  if (finalGh?.heatmap) {
+    Object.assign(ghCalendar, finalGh.heatmap);
+  } else if (Array.isArray(finalGh?.contributionCalendar)) {
+    for (const { date, count } of finalGh.contributionCalendar) {
+      if (count > 0) ghCalendar[date] = count;
+    }
+  }
+
   const dailyActivity = mergeCalendars(
-    lc?.submissionCalendar || {},
+    finalLc?.submissionCalendar || {},
     ghCalendar,
-    cf?.submissionCalendar || cf?.heatmap || {}
+    finalCf?.submissionCalendar || {},
   );
 
-  // Compute aggregated totals
   const totalProblems =
-    (lc?.totalSolved || 0) +
-    (cf?.problemsSolved || cf?.totalSolved || 0) +
-    (cc?.problemsSolved || 0) +
-    (ac?.problemsSolved || 0);
+    (finalLc?.totalSolved || 0) +
+    (finalCf?.problemsSolved || 0) +
+    (finalCc?.problemsSolved || 0) +
+    (finalAc?.problemsSolved || 0);
+
+  const lcContests = Math.max(
+    finalLc?.contestHistory?.length || 0,
+    finalLc?.attendedContestsCount || 0,
+  );
 
   const totalContests =
-    (lc?.contestHistory?.length || 0) +
-    (cf?.contestsGiven || cf?.contestsCount || 0) +
-    (cc?.contestsGiven || 0) +
-    (ac?.contestsGiven || 0);
+    lcContests +
+    (finalCf?.contestsGiven || 0) +
+    (finalCc?.contestsGiven || 0) +
+    (finalAc?.contestsGiven || 0);
 
   const overallStreak = calculateOverallStreak(dailyActivity);
 
-  // Upsert CpStats
-  const cpStatsData = {
+  const setUpdate = {
     user: userId,
-    ...(lc && { leetcode: lc }),
-    ...(cf && { codeforces: cf }),
-    ...(cc && { codechef: cc }),
-    ...(ac && { atcoder: ac }),
-    ...(gh && { github: gh }),
     aggregated: {
       totalProblems,
       totalContests,
@@ -133,15 +233,42 @@ export const aggregateUserCpStats = async (userId, cpHandles) => {
       dailyActivity,
     },
     lastUpdated: new Date(),
-    syncStatus: 'success',
-    syncError: null,
+    syncStatus:
+      errors.length > 0 && !lc && !cf && !cc && !ac && !gh
+        ? "error"
+        : "success",
+    syncError: errors.length > 0 ? errors.join(" | ") : null,
   };
 
-  const saved = await CpStats.findOneAndUpdate(
-    { user: userId },
-    { $set: cpStatsData },
-    { upsert: true, new: true }
-  );
+  const unsetUpdate = {};
+  if (finalLc) setUpdate.leetcode = finalLc;
+  else unsetUpdate.leetcode = 1;
+
+  if (finalCf) setUpdate.codeforces = finalCf;
+  else unsetUpdate.codeforces = 1;
+
+  if (finalCc) setUpdate.codechef = finalCc;
+  else unsetUpdate.codechef = 1;
+
+  if (finalAc) setUpdate.atcoder = finalAc;
+  else unsetUpdate.atcoder = 1;
+
+  if (finalGh) {
+    const { heatmap: _omit, ...ghClean } = finalGh;
+    setUpdate.github = ghClean;
+  } else {
+    unsetUpdate.github = 1;
+  }
+
+  const updateQuery = { $set: setUpdate };
+  if (Object.keys(unsetUpdate).length > 0) {
+    updateQuery.$unset = unsetUpdate;
+  }
+
+  const saved = await CpStats.findOneAndUpdate({ user: userId }, updateQuery, {
+    upsert: true,
+    new: true,
+  });
 
   return saved;
 };

@@ -1,4 +1,4 @@
-import mongoose from 'mongoose';
+import mongoose from "mongoose";
 
 const contestEntrySchema = new mongoose.Schema(
   {
@@ -7,25 +7,29 @@ const contestEntrySchema = new mongoose.Schema(
     rank: Number,
     date: Date,
   },
-  { _id: false }
+  { _id: false },
 );
 
 const cpStatsSchema = new mongoose.Schema(
   {
     user: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
+      ref: "User",
       required: true,
       unique: true,
     },
     leetcode: {
+      username: String,
       totalSolved: { type: Number, default: 0 },
       easySolved: { type: Number, default: 0 },
       mediumSolved: { type: Number, default: 0 },
       hardSolved: { type: Number, default: 0 },
       contestRating: { type: Number, default: 0 },
+      attendedContestsCount: { type: Number, default: 0 },
       globalRanking: { type: Number, default: 0 },
       streak: { type: Number, default: 0 },
+      longestStreak: { type: Number, default: 0 },
+      totalActiveDays: { type: Number, default: 0 },
       badges: [String],
       submissionCalendar: {
         type: Map,
@@ -110,18 +114,18 @@ const cpStatsSchema = new mongoose.Schema(
     },
     syncStatus: {
       type: String,
-      enum: ['idle', 'syncing', 'success', 'error'],
-      default: 'idle',
+      enum: ["idle", "syncing", "success", "error"],
+      default: "idle",
     },
     syncError: { type: String, default: null },
   },
   {
     timestamps: true,
-  }
+  },
 );
 
-cpStatsSchema.index({ 'aggregated.totalProblems': -1 });
-cpStatsSchema.index({ 'leetcode.contestRating': -1 });
+cpStatsSchema.index({ "aggregated.totalProblems": -1 });
+cpStatsSchema.index({ "leetcode.contestRating": -1 });
 
-const CpStats = mongoose.model('CpStats', cpStatsSchema);
+const CpStats = mongoose.model("CpStats", cpStatsSchema);
 export default CpStats;
