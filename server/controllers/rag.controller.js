@@ -5,23 +5,24 @@
  *   event: session   data: { _id, title, companyFilter, updatedAt }
  *   event: sources   data: [{ company, role, year, author, sourceId }, ...]
  *   event: token     data: { text: "..." }
- *   event: done      data: { sessionId }
+ *   event: done      data: { sessionId, title, updatedAt }
  *   event: error     data: { message: "..." }
  */
 
-import mongoose from 'mongoose';
-import { ragChat } from '../ai/ragChain.js';
-import { ingestExperience, ingestAllExperiences } from '../ai/ingest.js';
-import { getProfileSuggestions } from '../ai/ragPipeline.js';
-import CpStats from '../models/CpStats.js';
-import RagSession from '../models/RagSession.js';
-import { AppError } from '../middleware/errorHandler.js';
+import mongoose from "mongoose";
+import { ragChat, REFUSAL_MARKER, REFUSAL_MESSAGE } from "../ai/ragChain.js";
+import { ingestExperience, ingestAllExperiences } from "../ai/ingest.js";
+import { getProfileSuggestions } from "../ai/ragPipeline.js";
+import CpStats from "../models/CpStats.js";
+import RagSession from "../models/RagSession.js";
+import { AppError } from "../middleware/errorHandler.js";
 
 function requireAiConfig(res) {
   if (!process.env.GOOGLE_API_KEY && !process.env.GEMINI_API_KEY) {
     res.status(503).json({
       success: false,
-      message: 'AI features are not configured on this server. Please set GOOGLE_API_KEY.',
+      message:
+        "AI features are not configured on this server. Please set GOOGLE_API_KEY.",
     });
     return false;
   }
@@ -29,47 +30,71 @@ function requireAiConfig(res) {
 }
 
 function buildSessionTitle(message, companyFilter) {
-  const clean = String(message || '')
-    .replace(/\s+/g, ' ')
+  const clean = String(message || "")
+    .replace(/\s+/g, " ")
     .trim();
-  if (!clean) return companyFilter ? `${companyFilter} Prep` : 'New Coaching Session';
+  if (!clean)
+    return companyFilter ? `${companyFilter} Prep` : "New Coaching Session";
   return clean.length > 64 ? `${clean.slice(0, 61)}...` : clean;
+}
+
+function mapRagErrorMessage(err) {
+  const status = err?.status || err?.statusCode || err?.response?.status;
+  const msg = String(err?.message || "").toLowerCase();
+
+  if (
+    status === 429 ||
+    msg.includes("429") ||
+    msg.includes("rate limit") ||
+    msg.includes("quota") ||
+    msg.includes("resource_exhausted")
+  ) {
+    return "The AI advisor is temporarily busy (rate limit reached). Please wait 20–30 seconds and click Retry.";
+  }
+  if (
+    status === 503 ||
+    status === 500 ||
+    msg.includes("503") ||
+    msg.includes("overloaded") ||
+    msg.includes("unavailable")
+  ) {
+    return "Gemini is temporarily overloaded. Please wait a few seconds and click Retry.";
+  }
+  if (msg.includes("timeout") || msg.includes("etimedout")) {
+    return "The request took too long. Please click Retry.";
+  }
+  return "Something went wrong, please try again.";
 }
 
 // ─── POST /api/rag/chat — Multi-Turn SSE Streaming ────────────────────────────
 export const ragChatEndpoint = async (req, res, next) => {
   if (!requireAiConfig(res)) return;
 
-  const { message, companyFilter = '', sessionId = null } = req.body;
+  const { message, companyFilter = "", sessionId = null } = req.body;
   const trimmedMessage = message?.trim();
   if (!trimmedMessage) {
-    return next(new AppError('Message is required', 400));
+    return next(new AppError("Message is required", 400));
   }
-
-  // 60-second timeout to allow query rewrite + retrieval + structured streaming
-  req.setTimeout(60000, () => {
-    if (!res.writableEnded) {
-      res.write(`event: error\ndata: ${JSON.stringify({ message: 'Request timed out' })}\n\n`);
-      res.end();
-    }
-  });
 
   // Load existing session (if valid and owned by user) or initialize a new one
   let session = null;
   try {
     if (sessionId && mongoose.Types.ObjectId.isValid(sessionId)) {
-      session = await RagSession.findOne({ _id: sessionId, user: req.user._id });
+      session = await RagSession.findOne({
+        _id: sessionId,
+        user: req.user._id,
+      });
     }
 
     if (!session) {
       session = await RagSession.create({
         user: req.user._id,
         title: buildSessionTitle(trimmedMessage, companyFilter),
-        companyFilter: String(companyFilter || '').trim(),
+        companyFilter: String(companyFilter || "").trim(),
         messages: [],
       });
     } else if (companyFilter !== undefined) {
-      session.companyFilter = String(companyFilter || '').trim();
+      session.companyFilter = String(companyFilter || "").trim();
     }
   } catch (err) {
     return next(err);
@@ -82,25 +107,38 @@ export const ragChatEndpoint = async (req, res, next) => {
   }));
 
   // Open SSE stream
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders();
 
   let clientClosed = false;
-  req.on('close', () => {
-    clientClosed = true;
+  let timedOut = false;
+
+  // Listen on `res`, not `req` (Node 18+ fires req 'close' once POST body is parsed)
+  res.on("close", () => {
+    if (!res.writableEnded) clientClosed = true;
   });
 
   const writeSse = (event, data) => {
-    if (clientClosed || res.writableEnded) return;
+    if (clientClosed || timedOut || res.writableEnded) return;
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
+  // 60-second timeout to allow query rewrite + retrieval + structured streaming
+  const timeoutId = setTimeout(() => {
+    if (clientClosed || res.writableEnded) return;
+    writeSse("error", {
+      message: "The request took too long. Please click Retry.",
+    });
+    timedOut = true;
+    res.end();
+  }, 60000);
+
   try {
     // Send session metadata immediately so the UI binds activeSessionId
-    writeSse('session', {
+    writeSse("session", {
       _id: session._id,
       title: session.title,
       companyFilter: session.companyFilter,
@@ -108,38 +146,89 @@ export const ragChatEndpoint = async (req, res, next) => {
     });
 
     const cpStats = await CpStats.findOne({ user: req.user._id })
-      .select('leetcode.totalSolved leetcode.contestRating codeforces.rating aggregated')
+      .select(
+        "leetcode.totalSolved leetcode.contestRating codeforces.rating aggregated",
+      )
       .lean();
 
-    const { stream, sources, standaloneQuery } = await ragChat({
+    const { stream, sources, standaloneQuery, isRefusal } = await ragChat({
       question: trimmedMessage,
       userProfile: { ...(req.user.toObject?.() ?? req.user), cpStats },
       companyFilter: companyFilter || null,
       chatHistory: priorHistory,
     });
 
-    writeSse('sources', sources);
+    // Defer emitting `sources` until the first token confirms it is neither an error nor [[REFUSE]]
+    let fullAssistantReply = "";
+    let buffer = "";
+    let headerResolved = false;
+    let refused = isRefusal;
 
-    let fullAssistantReply = '';
+    const flushValidHeader = () => {
+      headerResolved = true;
+      if (sources.length > 0) {
+        writeSse("sources", sources);
+      }
+      if (buffer) {
+        fullAssistantReply += buffer;
+        writeSse("token", { text: buffer });
+        buffer = "";
+      }
+    };
+
     for await (const chunk of stream) {
-      if (clientClosed || res.writableEnded) break;
+      if (clientClosed || timedOut || res.writableEnded) break;
+      if (!chunk) continue;
+
+      if (refused) {
+        fullAssistantReply += chunk;
+        writeSse("token", { text: chunk });
+        continue;
+      }
+
+      if (!headerResolved) {
+        buffer += chunk;
+        const trimmed = buffer.trimStart();
+
+        if (trimmed.startsWith(REFUSAL_MARKER)) {
+          refused = true;
+          headerResolved = true;
+          buffer = "";
+          fullAssistantReply = REFUSAL_MESSAGE;
+          writeSse("token", { text: REFUSAL_MESSAGE });
+          break;
+        }
+
+        // Flush immediately as soon as the prefix can no longer match "[[REFUSE]]"
+        if (trimmed.length > 0 && !REFUSAL_MARKER.startsWith(trimmed)) {
+          flushValidHeader();
+        }
+        continue;
+      }
+
       fullAssistantReply += chunk;
-      writeSse('token', { text: chunk });
+      writeSse("token", { text: chunk });
     }
+
+    if (!headerResolved && !refused && buffer.trim()) {
+      flushValidHeader();
+    }
+
+    const finalSources = refused ? [] : sources;
 
     // Persist turn to MongoDB if we generated content
     if (fullAssistantReply.trim()) {
       session.messages.push(
         {
-          role: 'user',
+          role: "user",
           content: trimmedMessage,
           standaloneQuery,
         },
         {
-          role: 'assistant',
+          role: "assistant",
           content: fullAssistantReply,
-          sources,
-        }
+          sources: finalSources,
+        },
       );
 
       // Cap stored history per session at 100 messages to keep documents lean
@@ -150,17 +239,23 @@ export const ragChatEndpoint = async (req, res, next) => {
       await session.save();
     }
 
-    writeSse('done', {
-      sessionId: session._id,
-      title: session.title,
-      updatedAt: session.updatedAt,
-    });
-
-    if (!res.writableEnded) res.end();
+    if (!clientClosed && !timedOut && !res.writableEnded) {
+      writeSse("done", {
+        sessionId: session._id,
+        title: session.title,
+        updatedAt: session.updatedAt,
+      });
+      res.end();
+    }
   } catch (err) {
-    console.error('[RAG] Chat error:', err.message);
-    writeSse('error', { message: 'Something went wrong, please try again.' });
+    console.error("[RAG] Chat error:", {
+      status: err?.status || err?.statusCode,
+      message: err?.message,
+    });
+    writeSse("error", { message: mapRagErrorMessage(err) });
     if (!res.writableEnded) res.end();
+  } finally {
+    clearTimeout(timeoutId);
   }
 };
 
@@ -181,7 +276,7 @@ export const listSessions = async (req, res, next) => {
           companyFilter: 1,
           updatedAt: 1,
           createdAt: 1,
-          messageCount: { $size: { $ifNull: ['$messages', []] } },
+          messageCount: { $size: { $ifNull: ["$messages", []] } },
         },
       },
     ]);
@@ -199,7 +294,7 @@ export const getSession = async (req, res, next) => {
   try {
     const { id } = req.params;
     if (!mongoose.Types.ObjectId.isValid(id)) {
-      return next(new AppError('Invalid session ID', 400));
+      return next(new AppError("Invalid session ID", 400));
     }
 
     const session = await RagSession.findOne({
@@ -208,7 +303,7 @@ export const getSession = async (req, res, next) => {
     }).lean();
 
     if (!session) {
-      return next(new AppError('Chat session not found', 404));
+      return next(new AppError("Chat session not found", 404));
     }
 
     res.json({ success: true, data: session });
@@ -223,25 +318,25 @@ export const getSession = async (req, res, next) => {
 export const renameSession = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const title = String(req.body.title || '').trim();
+    const title = String(req.body.title || "").trim();
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
-      return next(new AppError('Invalid session ID', 400));
+      return next(new AppError("Invalid session ID", 400));
     }
     if (!title) {
-      return next(new AppError('Title is required', 400));
+      return next(new AppError("Title is required", 400));
     }
 
     const updated = await RagSession.findOneAndUpdate(
       { _id: id, user: req.user._id },
       { $set: { title: title.slice(0, 120) } },
-      { new: true }
+      { new: true },
     )
-      .select('title companyFilter updatedAt createdAt')
+      .select("title companyFilter updatedAt createdAt")
       .lean();
 
     if (!updated) {
-      return next(new AppError('Chat session not found', 404));
+      return next(new AppError("Chat session not found", 404));
     }
 
     res.json({ success: true, data: updated });
@@ -257,7 +352,7 @@ export const deleteSession = async (req, res, next) => {
   try {
     const { id } = req.params;
     if (!mongoose.Types.ObjectId.isValid(id)) {
-      return next(new AppError('Invalid session ID', 400));
+      return next(new AppError("Invalid session ID", 400));
     }
 
     const deleted = await RagSession.findOneAndDelete({
@@ -266,10 +361,10 @@ export const deleteSession = async (req, res, next) => {
     }).lean();
 
     if (!deleted) {
-      return next(new AppError('Chat session not found', 404));
+      return next(new AppError("Chat session not found", 404));
     }
 
-    res.json({ success: true, message: 'Session deleted', data: { _id: id } });
+    res.json({ success: true, message: "Session deleted", data: { _id: id } });
   } catch (err) {
     next(err);
   }
@@ -292,15 +387,16 @@ export const ingestAll = async (req, res, next) => {
   try {
     res.json({
       success: true,
-      message: 'Bulk ingestion started in background. Check server logs for progress.',
+      message:
+        "Bulk ingestion started in background. Check server logs for progress.",
     });
 
     setImmediate(async () => {
       try {
         const result = await ingestAllExperiences();
-        console.log('[RAG] Bulk ingest complete:', result);
+        console.log("[RAG] Bulk ingest complete:", result);
       } catch (err) {
-        console.error('[RAG] Bulk ingest failed:', err.message);
+        console.error("[RAG] Bulk ingest failed:", err.message);
       }
     });
   } catch (err) {
