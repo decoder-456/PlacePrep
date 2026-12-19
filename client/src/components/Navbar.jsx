@@ -5,12 +5,14 @@ import { useQuery } from "@tanstack/react-query";
 import chatApi from "../api/chatApi";
 import profileApi from "../api/profileApi";
 import toast from "react-hot-toast";
+
 const NAV_ITEMS = [
   { to: "/dashboard", icon: "⚡", label: "Dashboard" },
   { to: "/cp", icon: "📊", label: "CP Stats" },
+  { to: "/contests", icon: "🏆", label: "Contests" },
   { to: "/feed", icon: "📖", label: "Experiences" },
   { to: "/compare", icon: "⚔️", label: "Compare" },
-  { to: "/seniors", icon: "🎓", label: "Senior Hub" },
+  { to: "/dashboard/problems", icon: "💻", label: "Company Problems" },
   { to: "/resume", icon: "📄", label: "AI Resume Builder" },
   { to: "/ai-advisor", icon: "🤖", label: "AI Advisor" },
   { to: "/chat", icon: "💬", label: "Messages" },
@@ -266,6 +268,7 @@ export default function Navbar() {
               <NavLink
                 key={item.to}
                 to={item.to}
+                end={item.to === "/dashboard"}
                 onClick={() => setMobileOpen(false)}
                 className={({ isActive }) =>
                   `nav-item mb-0.5 ${isActive ? "nav-item-active" : ""}`
